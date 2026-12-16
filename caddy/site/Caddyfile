@@ -22,11 +22,11 @@ uss.convex.coffee {
 	reverse_proxy uss-app:3000
 }
 
-# ltc-site
+# ltc4-site (replaced ltc-site)
 lelastechcup.com {
 	tls /etc/caddy/certs/ltc-origin.pem /etc/caddy/certs/ltc-origin.key
 
-	reverse_proxy ltc-site-web:3000
+	reverse_proxy ltc4-site-web:3000
 }
 
 # challenge-dans

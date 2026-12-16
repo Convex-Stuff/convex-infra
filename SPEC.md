@@ -17,7 +17,7 @@ Internet (Cloudflare Edge TLS, Full Strict)
 │                                                                           │
 │  [Caddy] (caddy/)  ──:80/:443──► external Docker network `edge`           │
 │     ├─ uss.convex.coffee  ──► uss-app:3000                                │
-│     ├─ lelastechcup.com   ──► ltc-site-web:3000                           │
+│     ├─ lelastechcup.com   ──► ltc4-site-web:3000                          │
 │     ├─ dans.convex.coffee ──► dans-app:3000                               │
 │     └─ bot.convex.coffee  ──► bot:3000                                    │
 │                                                                           │
@@ -44,7 +44,7 @@ Internet (Cloudflare Edge TLS, Full Strict)
   - Linode Cloud Firewall Cloudflare-IP sync script (`scripts/update-cloudflare-firewall.ts`).
 - **Managed in individual application repos** (NOT here):
   - Application Docker Compose stacks (each joins the external `edge` network on the terraform box).
-  - Remote Alloy agents on non-jackserver boxes (e.g., the terraform box's Alloy agent lives in `united-states-suiji` and ships logs/OTLP to jackserver over Tailscale).
+  - Remote Alloy agents on non-jackserver boxes (e.g., the terraform box's Alloy agent lives in `united-states-suiji` and ships logs/OTLP to jackserver over Tailscale). Other sites on the terraform box send OTLP to it over `edge` at `alloy-agent:4318`.
 
 ---
 
@@ -137,7 +137,7 @@ A single `caddy:2` container owns host ports `80`, `443`, and `443/udp` on the t
 | Domain | Upstream (`edge` network) | Origin Cert Files (`/etc/caddy/certs/`) |
 | :--- | :--- | :--- |
 | `uss.convex.coffee` | `uss-app:3000` | `convex-coffee-origin.pem` / `.key` |
-| `lelastechcup.com` | `ltc-site-web:3000` | `ltc-origin.pem` / `.key` |
+| `lelastechcup.com` | `ltc4-site-web:3000` | `ltc-origin.pem` / `.key` |
 | `dans.convex.coffee` | `dans-app:3000` | `convex-coffee-origin.pem` / `.key` |
 | `bot.convex.coffee` | `bot:3000` | `convex-coffee-origin.pem` / `.key` |
 
