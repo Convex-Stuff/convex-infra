@@ -44,7 +44,7 @@ Internet (Cloudflare Edge TLS, Full Strict)
   - Linode Cloud Firewall Cloudflare-IP sync script (`scripts/update-cloudflare-firewall.ts`).
 - **Managed in individual application repos** (NOT here):
   - Application Docker Compose stacks (each joins the external `edge` network on the terraform box).
-  - Remote Alloy agents on non-jackserver boxes (e.g., the terraform box's Alloy agent lives in `united-states-suiji` and ships logs/OTLP to jackserver over Tailscale). Other sites on the terraform box send OTLP to it over `edge` at `alloy-agent:4318`.
+  - Remote Alloy agents on non-jackserver boxes (e.g., the terraform box's Alloy agent lives in `united-states-suiji` and ships logs/OTLP to jackserver over Tailscale).
 
 ---
 

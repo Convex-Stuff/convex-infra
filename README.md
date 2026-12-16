@@ -13,9 +13,6 @@ collect for, forwarding to jackserver. The **terraform** box's agent lives in
 the `united-states-suiji` repo (`alloy/config.alloy` plus the `alloy` service in
 `docker-compose.prod.yml`) and is deployed by that repo's workflow.
 
-Other sites on the terraform box send their OTLP to that same agent, which
-joins the `edge` network as `alloy-agent` (`http://alloy-agent:4318`).
-
 Do not add a second agent for a box that already has one - two agents tailing
 the same Docker socket ship every container's logs twice.
 
