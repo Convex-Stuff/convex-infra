@@ -18,6 +18,7 @@ Internet (Cloudflare Edge TLS, Full Strict)
 │  [Caddy] (caddy/)  ──:80/:443──► external Docker network `edge`           │
 │     ├─ uss.convex.coffee  ──► uss-app:3000                                │
 │     ├─ lelastechcup.com   ──► ltc4-site-web:3000                          │
+│     ├─ ltc3.convex.coffee ──► ltc-site-web:3000                           │
 │     ├─ dans.convex.coffee ──► dans-app:3000                               │
 │     └─ bot.convex.coffee  ──► bot:3000                                    │
 │                                                                           │
@@ -142,6 +143,7 @@ A single `caddy:2` container owns host ports `80`, `443`, and `443/udp` on the t
 | :--- | :--- | :--- |
 | `uss.convex.coffee` | `uss-app:3000` | `convex-coffee-origin.pem` / `.key` |
 | `lelastechcup.com` | `ltc4-site-web:3000` | `ltc-origin.pem` / `.key` |
+| `ltc3.convex.coffee` | `ltc-site-web:3000` | `convex-coffee-origin.pem` / `.key` |
 | `dans.convex.coffee` | `dans-app:3000` | `convex-coffee-origin.pem` / `.key` |
 | `bot.convex.coffee` | `bot:3000` | `convex-coffee-origin.pem` / `.key` |
 
