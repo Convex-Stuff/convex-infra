@@ -1,0 +1,59 @@
+# The terraform box's Alloy agent, shared by every site on it. It tails every
+# container's logs off the Docker socket and receives the apps' OTLP, forwarding
+# both to the central Alloy on jackserver over the tailnet.
+#
+# Deployed by .github/workflows/deploy-alloy-agent.yml, which writes .env
+# (CENTRAL_HOST, ALLOY_HOST_LABEL) before starting it.
+#
+# Apps reach it over the shared `edge` network at http://alloy-agent:4318
+# (OTLP/HTTP) or alloy-agent:4317 (OTLP/gRPC). No ports are published on the
+# host. Run only one agent per box: two tailing the same Docker socket ship
+# every container's logs twice.
+name: alloy-agent
+
+services:
+  alloy:
+    image: grafana/alloy:v1.17.1
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config/config.alloy
+    environment:
+      # jackserver's tailnet address, e.g. 100.x.y.z
+      CENTRAL_HOST: ${CENTRAL_HOST:?CENTRAL_HOST must be set to jackserver's tailnet address}
+      # Distinguishes this box's logs from other hosts' in Loki.
+      ALLOY_HOST_LABEL: ${ALLOY_HOST_LABEL:-terraform}
+    volumes:
+      # The config is mounted by its directory, never as a single file: a file
+      # bind mount pins the container to that file's inode, so a deploy
+      # replacing it would leave the container reading the original.
+      - ./config:/etc/alloy/config:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Holds the log read positions, so a restart neither re-ships nor skips
+      # container logs.
+      - alloy-data:/var/lib/alloy/data
+    networks:
+      edge:
+        aliases:
+          - alloy-agent
+    # Hard backstop above the 512MiB `memory_limiter` in config.alloy. The
+    # limiter sheds OTLP load first; this only bounds the blast radius so a
+    # runaway agent cannot get a site's Postgres OOM-killed in its place.
+    mem_limit: 768m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# Shared with Caddy and every site's stack. External because no one stack owns
+# it; the deploy creates it if it is missing.
+networks:
+  edge:
+    external: true
+
+volumes:
+  alloy-data:

@@ -22,7 +22,7 @@ Internet (Cloudflare Edge TLS, Full Strict)
 │     └─ bot.convex.coffee  ──► bot:3000                                    │
 │                                                                           │
 │  [Atlantis] (atlantis/)   ── runs Terraform plans/applies on PRs          │
-│  [Remote Alloy]*          ── lives in `united-states-suiji` repo          │
+│  [Alloy agent] (alloy-agent/) ── on `edge` as alloy-agent:4318/4317       │
 └───────────────────────────┬──────────────────────────┬────────────────────┘
                             │ SSH (Terraform Docker    │ Tailscale (Loki :3101,
                             │ provider)                │ OTLP gRPC :4317)
@@ -40,11 +40,12 @@ Internet (Cloudflare Edge TLS, Full Strict)
 - **Managed here**:
   - Central observability stack on **jackserver** (via Terraform + Atlantis).
   - Shared Caddy reverse proxy on **terraform box** (via Docker Compose + GitHub Actions).
+  - The terraform box's Alloy agent (`alloy-agent/`, via Docker Compose + GitHub Actions), shared by every site on the box.
   - Atlantis server on **terraform box** (via Docker Compose + GitHub Actions).
   - Linode Cloud Firewall Cloudflare-IP sync script (`scripts/update-cloudflare-firewall.ts`).
 - **Managed in individual application repos** (NOT here):
   - Application Docker Compose stacks (each joins the external `edge` network on the terraform box).
-  - Remote Alloy agents on non-jackserver boxes (e.g., the terraform box's Alloy agent lives in `united-states-suiji` and ships logs/OTLP to jackserver over Tailscale).
+  - Pointing each app's OTLP exporter at `http://alloy-agent:4318` on `edge`.
 
 ---
 
@@ -72,6 +73,9 @@ Internet (Cloudflare Edge TLS, Full Strict)
 | `caddy/docker-compose.yml` | Shared Caddy reverse proxy Compose stack on the terraform box. |
 | `caddy/site/Caddyfile` | Virtual hosts, Cloudflare Origin Cert TLS directives, and upstream container reverse proxies. |
 | `caddy/.gitignore` | Ignores `caddy/certs/` (populated on deploy from GitHub secrets). |
+| `alloy-agent/docker-compose.yml` | The terraform box's Alloy agent: joins `edge` as `alloy-agent`, mounts the Docker socket, no published ports. |
+| `alloy-agent/config/config.alloy` | Agent pipeline: tails the box's container logs and receives OTLP, forwarding both to jackserver over the tailnet. |
+| `.github/workflows/deploy-alloy-agent.yml` | Validates and deploys `alloy-agent/` to the terraform box over Tailscale + SSH on push to `main`. |
 | `.github/workflows/deploy-atlantis.yml` | Deploys `atlantis/` to the terraform box over Tailscale + SSH on push to `main`. |
 | `.github/workflows/deploy-caddy.yml` | Validates and deploys `caddy/` + Origin Certs to the terraform box over Tailscale + SSH on push to `main`. |
 | `scripts/update-cloudflare-firewall.ts` | Bun script to restrict Linode Cloud Firewall ports 80/443 to Cloudflare's published IPv4/IPv6 ranges. |
@@ -162,26 +166,28 @@ A single `caddy:2` container owns host ports `80`, `443`, and `443/udp` on the t
 
 ## 6. CI/CD Workflows & Secrets
 
-Both GitHub Actions workflows run on `push` to `main` (path-filtered) or `workflow_dispatch`, join the Tailscale network ephemerally via OIDC (`tailscale/github-action@v4.1.3`, `tags: tag:ci`), and SSH to `DEPLOY_HOST` (`appleboy/ssh-action@v1.2.5`) verifying the **ECDSA** host key fingerprint. Both share `concurrency.group: terraform-box` (`cancel-in-progress: false`) so they never race on `git pull` in `~/repos/convex-infra`.
+All three GitHub Actions workflows run on `push` to `main` (path-filtered) or `workflow_dispatch`, join the Tailscale network ephemerally via OIDC (`tailscale/github-action@v4.1.3`, `tags: tag:ci`), and SSH to `DEPLOY_HOST` (`appleboy/ssh-action@v1.2.5`) verifying the **ECDSA** host key fingerprint. All share `concurrency.group: terraform-box` (`cancel-in-progress: false`) so they never race on `git pull` in `~/repos/convex-infra`.
 
 | Workflow | Triggers (`main`) | Actions on `terraform` box |
 | :--- | :--- | :--- |
 | `.github/workflows/deploy-atlantis.yml` | `atlantis/**`, workflow file | `git pull`, stops/removes old `atlantis`, ensures `atlantis_atlantis-data` ownership (`100:1000`), starts `atlantis/docker-compose.yml` with env vars. |
+| `.github/workflows/deploy-alloy-agent.yml` | `alloy-agent/**`, workflow file | Verifies `TAILNET_IP` is set, `git pull`, writes `alloy-agent/.env` (`umask 077`), ensures `edge` network exists, pulls image, validates the config in a throwaway container, stops any agent left in the `united-states-suiji` stack (copying its log positions into this stack's volume on first deploy), `docker compose up -d --force-recreate --remove-orphans`, prunes old images. |
 | `.github/workflows/deploy-caddy.yml` | `caddy/**`, workflow file | `git pull`, verifies non-empty cert secrets, writes `caddy/certs/*` (`umask 077`), ensures `edge` network exists, pulls image, validates Caddyfile in throwaway container, `docker compose up -d --remove-orphans`, retries graceful `caddy reload` up to 5×, prunes old images. |
 
 ### Required GitHub Secrets & Variables
 
 | Name | Type | Used By | Purpose |
 | :--- | :--- | :--- | :--- |
-| `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE` | Secret | Both workflows | Tailscale OIDC auth for CI runner |
-| `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `SSH_HOST_FINGERPRINT` | Secret | Both workflows | SSH connection to terraform box over tailnet (ECDSA fingerprint) |
+| `TS_OAUTH_CLIENT_ID`, `TS_AUDIENCE` | Secret | All workflows | Tailscale OIDC auth for CI runner |
+| `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `SSH_HOST_FINGERPRINT` | Secret | All workflows | SSH connection to terraform box over tailnet (ECDSA fingerprint) |
 | `CONVEX_COFFEE_ORIGIN_CERT`, `CONVEX_COFFEE_ORIGIN_KEY` | Secret | `deploy-caddy` | Cloudflare Origin Cert for `*.convex.coffee` |
 | `LTC_ORIGIN_CERT`, `LTC_ORIGIN_KEY` | Secret | `deploy-caddy` | Cloudflare Origin Cert for `lelastechcup.com` |
 | `ATLANTIS_GH_APP_ID`, `ATLANTIS_PORT`, `ATLANTIS_REPO_ALLOWLIST` | Var | `deploy-atlantis` | Atlantis GitHub App & server config |
 | `ATLANTIS_GH_APP_KEY`, `ATLANTIS_GH_WEBHOOK_SECRET` | Secret | `deploy-atlantis` | Atlantis GitHub App key & webhook secret |
 | `SERVER_USER`, `SERVER_HOST` | Secret | `deploy-atlantis` | Terraform `TF_VAR_*` for SSH to jackserver |
 | `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD` | Secret | `deploy-atlantis` | Terraform `TF_VAR_*` for Grafana admin login |
-| `TAILNET_IP` | Var | `deploy-atlantis` | Terraform `TF_VAR_TAILNET_IP` (jackserver Tailscale IPv4) |
+| `TAILNET_IP` | Var | `deploy-atlantis`, `deploy-alloy-agent` | jackserver Tailscale IPv4: Terraform `TF_VAR_TAILNET_IP`, and the agent's `CENTRAL_HOST` |
+| `ALLOY_HOST_LABEL` | Var (optional) | `deploy-alloy-agent` | `host` label on the terraform box's logs in Loki (default `terraform`) |
 
 ---
 
@@ -245,7 +251,7 @@ docker run --rm -v "${PWD}/configs/prometheus.yml:/etc/prometheus/prometheus.yml
 
 ## 9. Critical Invariants (Do Not Break)
 
-1. **One Alloy agent per host**: Never add a second Alloy container to a box that already runs one—two agents tailing `/var/run/docker.sock` duplicate every container's logs.
+1. **One Alloy agent per host**: Never add a second Alloy container to a box that already runs one—two agents tailing `/var/run/docker.sock` duplicate every container's logs. On the terraform box that agent is `alloy-agent/`; sites send it OTLP instead of running their own.
 2. **Tailscale-only telemetry exposure**: Never publish Alloy ports `4317` or `3101` on `0.0.0.0`; always bind to `var.TAILNET_IP`.
 3. **Directory mount for Caddyfile**: Never change `./site:/etc/caddy/site:ro` to a single-file bind mount.
 4. **No ACME in Caddy**: All sites are behind Cloudflare; always use Cloudflare Origin Certificates.
