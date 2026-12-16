@@ -1,0 +1,121 @@
+name: Deploy Alloy agent
+
+# Deploys alloy-agent/, the terraform box's telemetry agent, shared by every
+# site on it. Like the Caddy and Atlantis deploys, it joins the tailnet and
+# works in the box's checkout of this repo.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'alloy-agent/**'
+      - '.github/workflows/deploy-alloy-agent.yml'
+  workflow_dispatch:
+
+# All deploys on this box pull the same checkout, so never run them at once.
+concurrency:
+  group: terraform-box
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Required for the Tailscale action to request an OIDC token from GitHub.
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Connect to tailnet
+        uses: tailscale/github-action@v4.1.3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          # Peer propagation is eventually consistent; wait until the box is
+          # actually reachable rather than racing it in the next step.
+          ping: ${{ secrets.DEPLOY_HOST }}
+
+      - name: SSH and deploy
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          # The box's ECDSA host key, not its ED25519 one: this action is built
+          # on Go's SSH client, which negotiates ECDSA first. See deploy-caddy.yml.
+          fingerprint: ${{ secrets.SSH_HOST_FINGERPRINT }}
+          envs: CENTRAL_HOST,ALLOY_HOST_LABEL
+          script: |
+            set -e
+
+            # Checked before anything changes: without it the agent would start
+            # with nowhere to send, and drop the box's logs.
+            if [ -z "$CENTRAL_HOST" ]; then
+              echo "CENTRAL_HOST is empty: set the TAILNET_IP repository variable." >&2
+              exit 1
+            fi
+
+            cd ~/repos/convex-infra
+            git pull origin main
+            cd alloy-agent
+
+            umask 077
+            {
+              echo "CENTRAL_HOST=$CENTRAL_HOST"
+              echo "ALLOY_HOST_LABEL=$ALLOY_HOST_LABEL"
+            } > .env
+
+            # Shared with Caddy and every site's stack. Whichever deploys first
+            # creates it: compose refuses to start without it.
+            docker network inspect edge >/dev/null 2>&1 || docker network create edge
+
+            docker compose pull
+
+            # Check the config in a throwaway container first, so a mistake
+            # fails this job instead of the running agent. Plain `docker run`
+            # with only the config mounted: `compose run` would also create the
+            # data volume, defeating the handover check below.
+            docker run --rm -v "$PWD/config:/etc/alloy/config:ro" grafana/alloy:v1.17.1 \
+              validate /etc/alloy/config/config.alloy
+
+            # One-time handover from the agent that used to live in the
+            # united-states-suiji stack. Its log read positions are copied into
+            # this stack's volume, so the switch neither re-ships nor skips logs.
+            # Any agent still running there is then stopped, here and on every
+            # later deploy, because two agents would ship every log twice.
+            old_volume=united-states-suiji-prod_alloy-data
+            new_volume=alloy-agent_alloy-data
+            old_agent=$(docker ps -aq \
+              --filter label=com.docker.compose.project=united-states-suiji-prod \
+              --filter label=com.docker.compose.service=alloy)
+            if [ -n "$old_agent" ]; then
+              docker stop $old_agent
+            fi
+            if docker volume inspect "$old_volume" >/dev/null 2>&1 \
+              && ! docker volume inspect "$new_volume" >/dev/null 2>&1; then
+              # Labelled as compose would, so compose adopts it as its own.
+              docker volume create \
+                --label com.docker.compose.project=alloy-agent \
+                --label com.docker.compose.volume=alloy-data \
+                "$new_volume" >/dev/null
+              docker run --rm -v "$old_volume":/from:ro -v "$new_volume":/to alpine \
+                cp -a /from/. /to/
+              echo "Copied log positions from $old_volume."
+            fi
+            if [ -n "$old_agent" ]; then
+              docker rm $old_agent
+            fi
+
+            # Recreated every deploy: Alloy reads its config once, at startup,
+            # and compose leaves a running container alone when only the config
+            # changed. The read positions persist, so a restart loses nothing.
+            docker compose up -d --force-recreate --remove-orphans
+
+            docker image prune -f
+        env:
+          # jackserver's tailnet address: the same value Terraform binds the
+          # central Alloy's receivers to.
+          CENTRAL_HOST: ${{ vars.TAILNET_IP }}
+          ALLOY_HOST_LABEL: ${{ vars.ALLOY_HOST_LABEL || 'terraform' }}

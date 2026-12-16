@@ -8,13 +8,31 @@ The Terraform here manages the central Grafana stack on **jackserver**,
 including the Alloy that receives logs on `:3101` and OTLP on `:4317` over the
 tailnet.
 
-Boxes other than jackserver run their own Alloy agent alongside the app they
-collect for, forwarding to jackserver. The **terraform** box's agent lives in
-the `united-states-suiji` repo (`alloy/config.alloy` plus the `alloy` service in
-`docker-compose.prod.yml`) and is deployed by that repo's workflow.
+Boxes other than jackserver run their own Alloy agent, forwarding to jackserver:
+a Docker network cannot span hosts, so apps need a collector on their own
+machine. The **terraform** box's agent is `alloy-agent/`, deployed by
+`.github/workflows/deploy-alloy-agent.yml` on changes to it. It tails every
+container's logs on the box off the Docker socket, and every site's app sends
+it OTLP over the `edge` network:
+
+```
+app container (any site on the box)
+  └─ OTLP → alloy-agent:4318            (edge network)
+       alloy-agent (terraform box)
+         ├─ container logs   → TAILNET_IP:3101   (docker socket, all containers)
+         └─ traces + metrics → TAILNET_IP:4317
+              central Alloy on jackserver → Loki / Tempo / Prometheus → Grafana
+```
+
+To send a site's telemetry, set `OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy-agent:4318`
+on its app and join it to `edge`. Its container logs are collected with no
+configuration at all.
 
 Do not add a second agent for a box that already has one - two agents tailing
-the same Docker socket ship every container's logs twice.
+the same Docker socket ship every container's logs twice. The agent used to be
+part of the `united-states-suiji` stack; the deploy stops that one if it is
+still running, after copying its log read positions so the switch neither
+re-ships nor skips logs.
 
 ## Reverse proxy
 
